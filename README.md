@@ -21,8 +21,11 @@ hello-sandbox/
 │   ├── antigravity/                            # kind: workload — Google Antigravity CLI (agy)
 │   │   ├── antigravity.yaml
 │   │   └── antigravity.dockerfile
-│   └── ai-gateway/                             # kind: mixin — AI Gateway (host-mount@1 + AI API network-policy@2)
-│       └── ai-gateway.yaml
+│   ├── ai-gateway/                             # kind: mixin — AI Gateway (host-mount@1 + AI API network-policy@2)
+│   │   └── ai-gateway.yaml
+│   └── tailscale/                              # kind: mixin — Tailscale Userspace Daemon + OpenSSH Server
+│       ├── tailscale.yaml
+│       └── tailscale.dockerfile
 ├── sets/                                       # 預組合發佈的 Kit Sets (kind: set)
 │   ├── shell-vscode-insiders-set/              # Shell Workload + VS Code Insiders Mixin
 │   │   └── shell-vscode-insiders-set.yaml
@@ -40,6 +43,7 @@ hello-sandbox/
 | :--- | :--- | :--- | :--- |
 | **Mixin Kit** | [`kits/vscode-insiders`](kits/vscode-insiders/vscode-insiders.yaml) | `mixin` | `sbx-kit-vscode-insiders` |
 | **Mixin Kit** | [`kits/ai-gateway`](kits/ai-gateway/ai-gateway.yaml) | `mixin` | `sbx-kit-ai-gateway` |
+| **Mixin Kit** | [`kits/tailscale`](kits/tailscale/tailscale.yaml) | `mixin` | `tailscale-mixin` |
 | **Workload Kit** | [`kits/antigravity`](kits/antigravity/antigravity.yaml) | `workload` | `sbx-kit-antigravity` |
 | **Kit Set** | [`sets/shell-vscode-insiders-set`](sets/shell-vscode-insiders-set/shell-vscode-insiders-set.yaml) | `set` | `sbx-kit-shell-vscode-insiders-set` |
 | **Kit Set** | [`sets/antigravity-vscode-insiders-set`](sets/antigravity-vscode-insiders-set/antigravity-vscode-insiders-set.yaml) | `set` | `sbx-kit-antigravity-vscode-insiders-set` |
@@ -123,6 +127,9 @@ make run
 
 # 使用本地 kits/antigravity workload + kits/vscode-insiders 啟動沙盒
 make run-antigravity
+
+# 使用本地 kits/tailscale 疊加於官方 sbx/shell:latest 啟動沙盒
+make run-tailscale
 ```
 
 ---
@@ -153,16 +160,32 @@ vscode-tunnel --name my-sandbox
 - 預設 Entrypoint 會直接啟動 `agy` 互動式介面。
 - 若在一般 shell 中，可隨時執行 `agy`（或 `antigravity`）、`agy -p "你的指令"`，設定檔位於 `~/.gemini/antigravity-cli/settings.json`。
 
+### 3. 使用 Tailscale Mixin (`ts-up`)
+在疊加 `kits/tailscale`（`docker.io/<帳號>/tailscale-mixin`）的沙盒中，可透過 `ts-up` 在 Userspace 模式下啟動 `tailscaled` 與 OpenSSH 服務：
+
+```bash
+# 方式 A：使用 Auth Key 自動登入（適合無互動環境）
+TS_AUTHKEY=tskey-auth-xxxx ts-up
+
+# 方式 B：互動式 URL 登入（終端機將顯示驗證網址）
+ts-up
+```
+
+- **SSH 連線認證**：請手動將你的公鑰加入沙盒內的 `~/.ssh/authorized_keys`（權限 `600`），即可透過 Tailscale IP 以 SSH 連線進入沙盒。
+- **原生 Tailscale CLI**：啟動後可直接使用 `tailscale status`、`tailscale ip`、`tailscale logout` 等原生指令管理連線狀態。
+- **Userspace 代理（出站連線）**：由於採 Userspace Networking 模式，若需從沙盒內存取 Tailnet 服務，可設定 `ALL_PROXY=socks5h://127.0.0.1:1080`（例如 `ALL_PROXY=socks5h://127.0.0.1:1080 curl http://<tailnet-host>`）。
+
 ---
 
 ## 自動發佈至 `docker.io`（GitHub Actions 兩階段管線）
 
 [`.github/workflows/publish.yml`](.github/workflows/publish.yml) 會在推送 `v*` 版本標籤（例如 `v0.3.0`）或手動觸發 `workflow_dispatch` 時執行兩個階段：
 
-1. **Stage 1 (`publish-kits`)**：平行建置 `kits/vscode-insiders`、`kits/antigravity` 與 `kits/ai-gateway` 的 `linux/amd64,linux/arm64` 多架構映像檔（含 SLSA Provenance 與 SBOM），推送至：
+1. **Stage 1 (`publish-kits`)**：平行建置 `kits/vscode-insiders`、`kits/antigravity`、`kits/ai-gateway` 與 `kits/tailscale` 的 `linux/amd64,linux/arm64` 多架構映像檔（含 SLSA Provenance 與 SBOM），推送至：
    - `docker.io/<帳號>/sbx-kit-vscode-insiders`
    - `docker.io/<帳號>/sbx-kit-antigravity`
    - `docker.io/<帳號>/sbx-kit-ai-gateway`
+   - `docker.io/<帳號>/tailscale-mixin`
    *(手動觸發 `workflow_dispatch` 時需明確輸入 `version`，並可透過 `kit` 參數選擇只發佈單一 Kit 或 `all`。)*
 2. **Stage 2 (`publish-sets`)**：待 Stage 1 完成後，自動帶入 `registry=docker.io/<帳號>` 與 `kitTag=<版本號>`，將剛發佈的 Kits 以 SHA256 Digest 鎖定合併並推送至：
    - `docker.io/<帳號>/sbx-kit-shell-vscode-insiders-set`

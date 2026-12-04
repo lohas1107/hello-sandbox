@@ -19,6 +19,7 @@ on:
           - vscode-insiders
           - antigravity
           - ai-gateway
+          - tailscale
 
 permissions:
   contents: read
@@ -30,10 +31,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kit:
-          - vscode-insiders
-          - antigravity
-          - ai-gateway
+        include:
+          - kit: vscode-insiders
+            image: sbx-kit-vscode-insiders
+          - kit: antigravity
+            image: sbx-kit-antigravity
+          - kit: ai-gateway
+            image: sbx-kit-ai-gateway
+          - kit: tailscale
+            image: tailscale-mixin
 
     steps:
       - name: Skip unselected kit
@@ -66,7 +72,7 @@ jobs:
         id: meta
         uses: docker/metadata-action@v5
         with:
-          images: docker.io/${{ secrets.DOCKERHUB_USERNAME }}/sbx-kit-${{ matrix.kit }}
+          images: docker.io/${{ secrets.DOCKERHUB_USERNAME }}/${{ matrix.image }}
           tags: |
             type=raw,value=latest
             type=semver,pattern={{version}},value=${{ github.event.inputs.version || github.ref_name }}

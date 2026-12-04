@@ -1,0 +1,39 @@
+# syntax=docker/sandbox-kit:3
+# yaml-language-server: $schema=https://raw.githubusercontent.com/docker/sandbox-kit-spec/main/schema/kit.schema.json
+schemaVersion: "3"
+kind: mixin
+displayName: "Tailscale"
+description: "Adds Tailscale CLI and daemon, ts-up launcher with auto TUN/Userspace detection and OpenSSH support, and network allowlist for Tailscale"
+version: "0.1.0"
+
+provides:
+  - "tailscale@0.1.0"
+
+dockerfile: ./tailscale.dockerfile
+
+capabilities:
+  - type: com.docker.sandbox/network-policy@2
+    config:
+      runtime:
+        allow:
+          - "controlplane.tailscale.com"
+          - "login.tailscale.com"
+          - "*.tailscale.com"
+          - "*.tailscale.io"
+          - "log.tailscale.io"
+          - "pkgs.tailscale.com"
+
+  - type: com.docker.sandbox/agent-context@1
+    optional: true
+    config: &agent-context
+      content: |
+        ## Tailscale
+        This sandbox includes the Tailscale CLI (`tailscale`), daemon (`tailscaled`), and the `ts-up` launcher.
+        - Run `ts-up` to start `tailscaled` (auto-detecting Kernel TUN vs Userspace Networking), authenticate (via `TS_AUTHKEY` for ephemeral/in-memory state or interactive URL login with persistent state), and start OpenSSH `sshd` if installed.
+        - Use native Tailscale commands directly: `tailscale status`, `tailscale ip`, and `tailscale logout`.
+        - For SSH access, manually add your public key to `~/.ssh/authorized_keys` (password authentication is disabled).
+        - In Userspace Networking mode, route outbound traffic over your tailnet with `ALL_PROXY=socks5h://127.0.0.1:1080`.
+
+  - type: com.docker.sandbox/agent-context@2
+    optional: true
+    config: *agent-context
