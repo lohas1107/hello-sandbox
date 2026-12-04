@@ -23,7 +23,7 @@ hello-sandbox/
 │   │   └── antigravity.dockerfile
 │   ├── ai-gateway/                             # kind: mixin — AI Gateway (host-mount@1 + AI API network-policy@2)
 │   │   └── ai-gateway.yaml
-│   └── tailscale/                              # kind: mixin — Tailscale Userspace Daemon + OpenSSH Server
+│   └── tailscale/                              # kind: mixin — Tailscale Daemon + Tailscale SSH (`--ssh`)
 │       ├── tailscale.yaml
 │       └── tailscale.dockerfile
 ├── sets/                                       # 預組合發佈的 Kit Sets (kind: set)
@@ -161,7 +161,7 @@ vscode-tunnel --name my-sandbox
 - 若在一般 shell 中，可隨時執行 `agy`（或 `antigravity`）、`agy -p "你的指令"`，設定檔位於 `~/.gemini/antigravity-cli/settings.json`。
 
 ### 3. 使用 Tailscale Mixin (`ts-up`)
-在疊加 `kits/tailscale`（`docker.io/<帳號>/tailscale-mixin`）的沙盒中，可透過 `ts-up` 在 Userspace 模式下啟動 `tailscaled` 與 OpenSSH 服務：
+在疊加 `kits/tailscale`（`docker.io/<帳號>/tailscale-mixin`）的沙盒中，可透過 `ts-up` 自動偵測 Kernel TUN 或 Userspace Networking 模式啟動 `tailscaled`，並以 Tailscale SSH（`tailscale up --ssh`）啟用 SSH 存取：
 
 ```bash
 # 方式 A：使用 Auth Key 自動登入（適合無互動環境）
@@ -171,7 +171,7 @@ TS_AUTHKEY=tskey-auth-xxxx ts-up
 ts-up
 ```
 
-- **SSH 連線認證**：請手動將你的公鑰加入沙盒內的 `~/.ssh/authorized_keys`（權限 `600`），即可透過 Tailscale IP 以 SSH 連線進入沙盒。
+- **SSH 連線認證**：透過 Tailscale SSH（`--ssh`）提供 SSH 存取，無須額外設定 `sshd` 或 `authorized_keys`（請確認你的 Tailnet ACL 已允許 Tailscale SSH）。
 - **原生 Tailscale CLI**：啟動後可直接使用 `tailscale status`、`tailscale ip`、`tailscale logout` 等原生指令管理連線狀態。
 - **Userspace 代理（出站連線）**：由於採 Userspace Networking 模式，若需從沙盒內存取 Tailnet 服務，可設定 `ALL_PROXY=socks5h://127.0.0.1:1080`（例如 `ALL_PROXY=socks5h://127.0.0.1:1080 curl http://<tailnet-host>`）。
 

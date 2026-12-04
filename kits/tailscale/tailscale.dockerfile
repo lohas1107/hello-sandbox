@@ -37,37 +37,63 @@ scrub_self_proxy() {
     done
 }
 
+has_cap_net_admin() {
+    cap_hex="$(run_priv awk '/^CapEff:/ {print $2}' /proc/self/status 2>/dev/null || true)"
+    [ -n "$cap_hex" ] || return 1
+    cap_tail="${cap_hex#"${cap_hex%????}"}"
+    # Bit 12 (0x1000) is CAP_NET_ADMIN
+    [ $(( 0x${cap_tail} & 0x1000 )) -ne 0 ] 2>/dev/null
+}
+
+PROXY_ENV="HTTP_PROXY,HTTPS_PROXY,NO_PROXY,ALL_PROXY,http_proxy,https_proxy,no_proxy,all_proxy"
+
+launch_detached() {
+    (
+        scrub_self_proxy
+        if command -v setsid >/dev/null 2>&1; then
+            exec setsid "$@"
+        elif command -v nohup >/dev/null 2>&1; then
+            exec nohup "$@"
+        else
+            exec "$@"
+        fi
+    ) </dev/null >>"$LOG_FILE" 2>&1 &
+}
+
 # 1. Auto-detect Kernel TUN vs Userspace Networking
 MODE="userspace"
 if [ -c /dev/net/tun ] && { [ "$IS_ROOT" -eq 1 ] || [ "$HAS_SUDO" -eq 1 ]; }; then
-    if run_priv test -r /dev/net/tun && run_priv test -w /dev/net/tun; then
+    if run_priv test -r /dev/net/tun && run_priv test -w /dev/net/tun && has_cap_net_admin; then
         MODE="tun"
     fi
 fi
 
 # Determine socket path (prefer default so native `tailscale` CLI works directly)
 DEFAULT_SOCKET="/var/run/tailscale/tailscaled.sock"
-if [ "$MODE" = "tun" ]; then
-    run_priv mkdir -p /var/run/tailscale
-    SOCKET="$DEFAULT_SOCKET"
-else
-    if mkdir -p /var/run/tailscale 2>/dev/null && [ -w /var/run/tailscale ]; then
-        SOCKET="$DEFAULT_SOCKET"
-    elif [ "$HAS_SUDO" -eq 1 ]; then
+configure_socket() {
+    if [ "$MODE" = "tun" ]; then
         run_priv mkdir -p /var/run/tailscale
-        run_priv chown "$(id -u):$(id -g)" /var/run/tailscale
         SOCKET="$DEFAULT_SOCKET"
     else
-        SOCKET="/tmp/tailscaled.sock"
+        if mkdir -p /var/run/tailscale 2>/dev/null && [ -w /var/run/tailscale ]; then
+            SOCKET="$DEFAULT_SOCKET"
+        elif [ "$HAS_SUDO" -eq 1 ]; then
+            run_priv mkdir -p /var/run/tailscale
+            run_priv chown "$(id -u):$(id -g)" /var/run/tailscale
+            SOCKET="$DEFAULT_SOCKET"
+        else
+            SOCKET="/tmp/tailscaled.sock"
+        fi
     fi
-fi
+}
+configure_socket
 
 # 2. State & Auth
 STATE_DIR="${HOME:-/tmp}/.local/state/tailscale"
 mkdir -p "$STATE_DIR"
 LOG_FILE="$STATE_DIR/tailscaled.log"
 
-if [ -n "${TS_AUTHKEY:-}" ]; then
+if [ "${TS_EPHEMERAL_STATE:-0}" = "1" ]; then
     STATE_ARG="--state=mem:"
 else
     STATE_ARG="--statedir=$STATE_DIR"
@@ -75,124 +101,98 @@ fi
 
 # Start tailscaled if not already running on SOCKET
 daemon_ready() {
+    if [ "$MODE" = "tun" ] && [ "$IS_ROOT" -eq 0 ] && [ -S "$SOCKET" ]; then
+        run_priv chmod 0666 "$SOCKET" 2>/dev/null || true
+    fi
     [ -S "$SOCKET" ] && /usr/local/bin/tailscale --socket="$SOCKET" status --json 2>/dev/null | grep -q '"BackendState"'
 }
 
-if ! daemon_ready; then
-    if [ "$MODE" = "tun" ]; then
-        run_priv rm -f "$SOCKET"
-        (
-            scrub_self_proxy
-            if [ "$IS_ROOT" -eq 1 ]; then
-                exec /usr/local/bin/tailscaled \
-                    --tun=tailscale0 \
-                    --socket="$SOCKET" \
-                    "$STATE_ARG"
-            else
-                exec sudo -n /usr/local/bin/tailscaled \
-                    --tun=tailscale0 \
-                    --socket="$SOCKET" \
-                    "$STATE_ARG"
-            fi
-        ) >"$LOG_FILE" 2>&1 &
-    else
-        rm -f "$SOCKET"
-        (
-            scrub_self_proxy
-            exec /usr/local/bin/tailscaled \
-                --tun=userspace-networking \
-                --socks5-server=127.0.0.1:1080 \
-                --outbound-http-proxy-listen=127.0.0.1:1081 \
-                --socket="$SOCKET" \
-                "$STATE_ARG"
-        ) >"$LOG_FILE" 2>&1 &
-    fi
-
+wait_for_daemon() {
     i=0
     while [ "$i" -lt 50 ]; do
         if daemon_ready; then
-            break
+            return 0
         fi
         sleep 0.2
         i=$((i + 1))
     done
+    return 1
+}
 
-    if ! daemon_ready; then
-        echo "Error: tailscaled failed to start. Check $LOG_FILE" >&2
-        exit 1
-    fi
-
-    if [ "$MODE" = "tun" ] && [ "$IS_ROOT" -eq 0 ]; then
-        run_priv chmod 0666 "$SOCKET" 2>/dev/null || true
-    fi
-fi
-
-# Bring Tailscale up (never pass --ssh)
-if [ "$MODE" = "tun" ] && [ "$IS_ROOT" -eq 0 ]; then
-    if [ -n "${TS_AUTHKEY:-}" ]; then
-        run_priv /usr/local/bin/tailscale --socket="$SOCKET" up --operator="$(id -un)" --authkey="$TS_AUTHKEY" "$@"
+start_tun_daemon() {
+    run_priv rm -f "$SOCKET"
+    if [ "$IS_ROOT" -eq 1 ]; then
+        launch_detached /usr/local/bin/tailscaled \
+            --tun=tailscale0 \
+            --socket="$SOCKET" \
+            "$STATE_ARG"
     else
-        run_priv /usr/local/bin/tailscale --socket="$SOCKET" up --operator="$(id -un)" "$@"
+        launch_detached sudo -n --preserve-env="$PROXY_ENV" /usr/local/bin/tailscaled \
+            --tun=tailscale0 \
+            --socket="$SOCKET" \
+            "$STATE_ARG"
     fi
-else
-    if [ -n "${TS_AUTHKEY:-}" ]; then
-        /usr/local/bin/tailscale --socket="$SOCKET" up --authkey="$TS_AUTHKEY" "$@"
-    else
-        /usr/local/bin/tailscale --socket="$SOCKET" up "$@"
-    fi
-fi
+}
 
-# 3. OpenSSH sshd
-if command -v sshd >/dev/null 2>&1; then
-    SSHD_BIN="$(command -v sshd)"
-    SSHD_DIR="${HOME:-/tmp}/.local/state/tailscale-sshd"
-    mkdir -p "$SSHD_DIR"
-    HOST_KEY="$SSHD_DIR/ssh_host_ed25519_key"
-    SSHD_PID="$SSHD_DIR/sshd.pid"
-    SSHD_CONF="$SSHD_DIR/sshd_config"
+start_userspace_daemon() {
+    rm -f "$SOCKET" 2>/dev/null || run_priv rm -f "$SOCKET" 2>/dev/null || true
+    launch_detached /usr/local/bin/tailscaled \
+        --tun=userspace-networking \
+        --socks5-server=127.0.0.1:1080 \
+        --outbound-http-proxy-listen=127.0.0.1:1081 \
+        --socket="$SOCKET" \
+        "$STATE_ARG"
+}
 
-    if [ ! -f "$HOST_KEY" ]; then
-        ssh-keygen -q -t ed25519 -N "" -f "$HOST_KEY"
-    fi
-
+if ! daemon_ready; then
     if [ "$MODE" = "tun" ]; then
-        SSHD_PORT="22"
-        SSHD_LISTEN="0.0.0.0"
+        start_tun_daemon
+        if ! wait_for_daemon; then
+            echo "Note: Kernel TUN mode failed to start; falling back to userspace networking." >&2
+            MODE="userspace"
+            configure_socket
+            start_userspace_daemon
+            if ! wait_for_daemon; then
+                echo "Error: tailscaled failed to start. Check $LOG_FILE" >&2
+                exit 1
+            fi
+        fi
     else
-        SSHD_PORT="2222"
-        SSHD_LISTEN="127.0.0.1"
-    fi
-
-    cat > "$SSHD_CONF" <<SSHD_EOF
-Port $SSHD_PORT
-ListenAddress $SSHD_LISTEN
-HostKey $HOST_KEY
-PubkeyAuthentication yes
-PasswordAuthentication no
-AuthorizedKeysFile .ssh/authorized_keys
-PidFile $SSHD_PID
-SSHD_EOF
-
-    SSHD_RUNNING=0
-    if [ -f "$SSHD_PID" ] && kill -0 "$(cat "$SSHD_PID" 2>/dev/null)" 2>/dev/null; then
-        SSHD_RUNNING=1
-    fi
-
-    if [ "$SSHD_RUNNING" -eq 0 ]; then
-        if [ "$MODE" = "tun" ]; then
-            run_priv mkdir -p /run/sshd
-            run_priv "$SSHD_BIN" -f "$SSHD_CONF"
-        else
-            "$SSHD_BIN" -f "$SSHD_CONF"
+        start_userspace_daemon
+        if ! wait_for_daemon; then
+            echo "Error: tailscaled failed to start. Check $LOG_FILE" >&2
+            exit 1
         fi
     fi
+fi
 
-    if [ "$MODE" = "userspace" ]; then
-        /usr/local/bin/tailscale --socket="$SOCKET" serve --bg --tcp=22 tcp://127.0.0.1:2222 >/dev/null 2>&1 \
-            || echo "Note: could not configure 'tailscale serve --bg --tcp=22 tcp://127.0.0.1:2222' (ensure Serve is enabled for your tailnet)."
+# 3. Bring Tailscale up with Tailscale SSH (--ssh)
+KEYFILE=""
+cleanup_keyfile() {
+    if [ -n "${KEYFILE:-}" ] && [ -f "$KEYFILE" ]; then
+        rm -f "$KEYFILE"
+    fi
+}
+trap cleanup_keyfile EXIT INT TERM
+
+if [ -n "${TS_AUTHKEY:-}" ]; then
+    KEYFILE="$(mktemp "${TMPDIR:-/tmp}/ts-authkey.XXXXXX")"
+    chmod 0600 "$KEYFILE"
+    printf '%s\n' "$TS_AUTHKEY" > "$KEYFILE"
+fi
+
+if [ "$MODE" = "tun" ] && [ "$IS_ROOT" -eq 0 ]; then
+    if [ -n "$KEYFILE" ]; then
+        run_priv /usr/local/bin/tailscale --socket="$SOCKET" up --ssh --operator="$(id -un)" --auth-key="file:$KEYFILE" "$@"
+    else
+        run_priv /usr/local/bin/tailscale --socket="$SOCKET" up --ssh --operator="$(id -un)" "$@"
     fi
 else
-    echo "Note: sshd not found; skipping OpenSSH server setup. Install openssh-server if you need SSH access."
+    if [ -n "$KEYFILE" ]; then
+        /usr/local/bin/tailscale --socket="$SOCKET" up --ssh --auth-key="file:$KEYFILE" "$@"
+    else
+        /usr/local/bin/tailscale --socket="$SOCKET" up --ssh "$@"
+    fi
 fi
 
 # 4. Print connection summary
@@ -206,10 +206,7 @@ else
     echo "  Mode:         Userspace Networking"
 fi
 echo "  Tailscale IP: ${TS_IP:-unavailable}"
-echo "  SSH:          ssh ${CURRENT_USER}@${TS_IP:-<tailscale-ip>}"
-if [ ! -s "${HOME:-/tmp}/.ssh/authorized_keys" ]; then
-    echo "  SSH keys:     Add your public key to ~/.ssh/authorized_keys"
-fi
+echo "  SSH:          ssh ${CURRENT_USER}@${TS_IP:-<tailscale-ip>} (Tailscale SSH; ensure SSH is allowed in your tailnet ACLs)"
 if [ "$MODE" = "userspace" ]; then
     echo "  Proxy:        ALL_PROXY=socks5h://127.0.0.1:1080 (HTTP proxy: http://127.0.0.1:1081)"
 fi
