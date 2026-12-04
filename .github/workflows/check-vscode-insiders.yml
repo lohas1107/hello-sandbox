@@ -17,7 +17,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Check latest VS Code Insiders CLI version
         id: check
@@ -82,7 +82,7 @@ jobs:
 
       - name: Open Pull Request
         if: ${{ steps.check.outputs.update_available == 'true' }}
-        uses: peter-evans/create-pull-request@v7
+        uses: peter-evans/create-pull-request@v8
         with:
           commit-message: "chore(vscode-insiders): bump VS Code Insiders CLI to ${{ steps.check.outputs.latest_version }}"
           branch: chore/bump-vscode-insiders
