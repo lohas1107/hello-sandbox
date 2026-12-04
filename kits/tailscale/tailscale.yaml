@@ -4,10 +4,10 @@ schemaVersion: "3"
 kind: mixin
 displayName: "Tailscale"
 description: "Adds Tailscale CLI and daemon, ts-up launcher with auto TUN/Userspace detection and Tailscale SSH (--ssh), and network allowlist for Tailscale"
-version: "0.1.0"
+version: "0.2.0"
 
 provides:
-  - "tailscale@0.1.0"
+  - "tailscale@0.2.0"
 
 dockerfile: ./tailscale.dockerfile
 
