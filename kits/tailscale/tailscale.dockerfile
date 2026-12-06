@@ -30,7 +30,7 @@ scrub_self_proxy() {
     for var in HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy; do
         eval "val=\${$var:-}"
         case "$val" in
-            *127.0.0.1:1080*|*127.0.0.1:1081*|*localhost:1080*|*localhost:1081*)
+            *127.0.0.1:1080*|*127.0.0.1:1081*|*localhost:1080*|*localhost:1081*|*\[::1\]:1080*|*\[::1\]:1081*|*0.0.0.0:1080*|*0.0.0.0:1081*)
                 unset "$var"
                 ;;
         esac
@@ -57,14 +57,21 @@ launch_detached() {
         else
             exec "$@"
         fi
-    ) </dev/null >>"$LOG_FILE" 2>&1 &
+    ) </dev/null >"$LOG_FILE" 2>&1 &
+    DAEMON_PID=$!
 }
 
-# 1. Auto-detect Kernel TUN vs Userspace Networking
+# 1. Networking mode (default: userspace; opt-in Kernel TUN via TS_MODE=tun)
 MODE="userspace"
-if [ -c /dev/net/tun ] && { [ "$IS_ROOT" -eq 1 ] || [ "$HAS_SUDO" -eq 1 ]; }; then
-    if run_priv test -r /dev/net/tun && run_priv test -w /dev/net/tun && has_cap_net_admin; then
-        MODE="tun"
+if [ "${TS_MODE:-userspace}" = "tun" ]; then
+    if [ -c /dev/net/tun ] && { [ "$IS_ROOT" -eq 1 ] || [ "$HAS_SUDO" -eq 1 ]; }; then
+        if run_priv test -r /dev/net/tun && run_priv test -w /dev/net/tun && has_cap_net_admin; then
+            MODE="tun"
+        else
+            echo "Note: TS_MODE=tun requested but /dev/net/tun or CAP_NET_ADMIN is unavailable; using userspace networking." >&2
+        fi
+    else
+        echo "Note: TS_MODE=tun requested but /dev/net/tun or root/sudo is unavailable; using userspace networking." >&2
     fi
 fi
 
@@ -102,7 +109,8 @@ fi
 # Start tailscaled if not already running on SOCKET
 daemon_ready() {
     if [ "$MODE" = "tun" ] && [ "$IS_ROOT" -eq 0 ] && [ -S "$SOCKET" ]; then
-        run_priv chmod 0666 "$SOCKET" 2>/dev/null || true
+        run_priv chown "$(id -u):$(id -g)" "$SOCKET" 2>/dev/null || true
+        run_priv chmod 0600 "$SOCKET" 2>/dev/null || true
     fi
     [ -S "$SOCKET" ] && /usr/local/bin/tailscale --socket="$SOCKET" status --json 2>/dev/null | grep -q '"BackendState"'
 }
@@ -119,16 +127,31 @@ wait_for_daemon() {
     return 1
 }
 
+stop_failed_tun_daemon() {
+    if [ -n "${DAEMON_PID:-}" ]; then
+        run_priv kill "$DAEMON_PID" 2>/dev/null || true
+    fi
+    run_priv pkill -f "tailscaled.*--socket=$SOCKET" 2>/dev/null || true
+    run_priv rm -f "$SOCKET" 2>/dev/null || true
+    if [ "$IS_ROOT" -eq 0 ] && [ "$HAS_SUDO" -eq 1 ] && [ -d "$STATE_DIR" ]; then
+        run_priv chown -R "$(id -u):$(id -g)" "$STATE_DIR" 2>/dev/null || true
+    fi
+}
+
 start_tun_daemon() {
     run_priv rm -f "$SOCKET"
     if [ "$IS_ROOT" -eq 1 ]; then
         launch_detached /usr/local/bin/tailscaled \
             --tun=tailscale0 \
+            --netfilter-mode=off \
+            --no-logs-no-support \
             --socket="$SOCKET" \
             "$STATE_ARG"
     else
         launch_detached sudo -n --preserve-env="$PROXY_ENV" /usr/local/bin/tailscaled \
             --tun=tailscale0 \
+            --netfilter-mode=off \
+            --no-logs-no-support \
             --socket="$SOCKET" \
             "$STATE_ARG"
     fi
@@ -138,6 +161,7 @@ start_userspace_daemon() {
     rm -f "$SOCKET" 2>/dev/null || run_priv rm -f "$SOCKET" 2>/dev/null || true
     launch_detached /usr/local/bin/tailscaled \
         --tun=userspace-networking \
+        --no-logs-no-support \
         --socks5-server=127.0.0.1:1080 \
         --outbound-http-proxy-listen=127.0.0.1:1081 \
         --socket="$SOCKET" \
@@ -149,6 +173,7 @@ if ! daemon_ready; then
         start_tun_daemon
         if ! wait_for_daemon; then
             echo "Note: Kernel TUN mode failed to start; falling back to userspace networking." >&2
+            stop_failed_tun_daemon
             MODE="userspace"
             configure_socket
             start_userspace_daemon

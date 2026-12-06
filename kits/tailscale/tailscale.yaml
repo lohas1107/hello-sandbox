@@ -3,11 +3,11 @@
 schemaVersion: "3"
 kind: mixin
 displayName: "Tailscale"
-description: "Adds Tailscale CLI and daemon, ts-up launcher with auto TUN/Userspace detection and Tailscale SSH (--ssh), and network allowlist for Tailscale"
-version: "0.2.0"
+description: "Adds Tailscale CLI and daemon, ts-up launcher (Userspace Networking by default, opt-in Kernel TUN via TS_MODE=tun) with Tailscale SSH (--ssh), and network allowlist for Tailscale"
+version: "0.3.0"
 
 provides:
-  - "tailscale@0.2.0"
+  - "tailscale@0.3.0"
 
 dockerfile: ./tailscale.dockerfile
 
@@ -16,12 +16,8 @@ capabilities:
     config:
       runtime:
         allow:
-          - "controlplane.tailscale.com"
-          - "login.tailscale.com"
           - "*.tailscale.com"
           - "*.tailscale.io"
-          - "log.tailscale.io"
-          - "pkgs.tailscale.com"
 
   - type: com.docker.sandbox/agent-context@1
     optional: true
@@ -29,7 +25,8 @@ capabilities:
       content: |
         ## Tailscale
         This sandbox includes the Tailscale CLI (`tailscale`), daemon (`tailscaled`), and the `ts-up` launcher.
-        - Run `ts-up` to start `tailscaled` (auto-detecting Kernel TUN with automatic fallback to Userspace Networking) and bring Tailscale up with Tailscale SSH (`tailscale up --ssh`).
+        - Run `ts-up` to start `tailscaled` (Userspace Networking by default; set `TS_MODE=tun` to opt into Kernel TUN with automatic fallback) and bring Tailscale up with Tailscale SSH (`tailscale up --ssh`).
+        - Telemetry log uploads are disabled (`--no-logs-no-support`).
         - Authenticate via `TS_AUTHKEY` (passed securely via a temporary file) or interactive URL login. State is persisted in `~/.local/state/tailscale` by default (set `TS_EPHEMERAL_STATE=1` for in-memory state).
         - Use native Tailscale commands directly: `tailscale status`, `tailscale ip`, and `tailscale logout`.
         - SSH access is provided by Tailscale SSH (`--ssh`); ensure Tailscale SSH is allowed in your tailnet ACLs.
