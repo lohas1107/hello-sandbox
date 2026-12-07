@@ -10,7 +10,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     gzip \
     && rm -rf /var/lib/apt/lists/*
 
-ARG VSCODE_INSIDERS_VERSION=1.148.0
+ARG VSCODE_INSIDERS_VERSION=1.150.0
 ARG VSCODE_INSIDERS_COMMIT=""
 
 # 自動偵測架構 (支援 BUILDKIT TARGETARCH 或執行期 uname -m) 並安裝 code-insiders CLI 與全域 vscode-tunnel 啟動指令
